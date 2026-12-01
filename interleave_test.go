@@ -741,7 +741,10 @@ func TestOutlineNamesComeFromTheTextTheTreeWasParsedFrom(t *testing.T) {
 	}
 	uri := "file:///tmp/starlsp-test/fallback.star"
 	srv.docs.open(uri, 1, "def alpha():\n    pass\n\ndef beta():\n    pass\n")
-	d := srv.docs.change(uri, 2, []contentChange{{Range: &Range{}, Text: "x = [\n"}})
+	d := srv.docs.change(uri, 2, []contentChange{{Range: &Range{}, Text: "[\n"}})
+	if d.usable {
+		t.Fatalf("expected unclosed bracket edit to fall back to earlier tree, but parse was marked usable")
+	}
 
 	if got, want := strings.Join(symbolNames(srv.documentSymbols(d)), ","), "alpha,beta"; got != want {
 		t.Errorf("outline after an edit that shifted the text is %q, want %q", got, want)
