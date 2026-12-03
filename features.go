@@ -441,15 +441,6 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, req request) error {
 		}
 	}
 
-	scanned := false
-	defer func() {
-		if scanned {
-			// Each file's tree went back to gotreesitter's pool for the next file
-			// to reuse. Give what is left to the garbage collector, so an idle
-			// server does not hold the arenas of the largest files it scanned.
-			gotreesitter.DrainArenaPools()
-		}
-	}()
 	for _, path := range s.workspaceFiles() {
 		if checkCancelled(ctx) {
 			// The user typed again; this answer is already stale.
@@ -463,10 +454,9 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, req request) error {
 		if err != nil {
 			continue
 		}
-		scanned = true
 		scratch := s.docs.snapshot(uri, 0, source)
 		symbols := s.documentSymbols(scratch)
-		scratch.release() // nothing else holds it; the next file reuses its memory
+		scratch.release() // nothing else holds this tree
 		for _, sym := range symbols {
 			if !matchesQuery(sym.Name, query) {
 				continue

@@ -3,7 +3,7 @@ module github.com/M31-Labs/starlsp
 go 1.25.0
 
 require (
-	github.com/odvcencio/gotreesitter v0.59.0
+	github.com/odvcencio/gotreesitter v1.0.0-rc.2
 	go.starlark.net v0.0.0-20260326113308-fadfc96def35
 )
 

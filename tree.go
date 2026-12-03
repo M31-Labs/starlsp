@@ -61,18 +61,16 @@ func namedChildrenOfType(n *gotreesitter.Node, typ string, lang *gotreesitter.La
 
 // namedChildren returns n's named children in order, reading the children once.
 //
-// Do not loop over NamedChildCount and NamedChild(i) instead. gotreesitter keeps
-// no index of the named children, so each of those calls scans the children from
-// the start, and the loop is quadratic in the number of children. A module with
-// 20,000 top-level statements took five seconds to outline that way.
+// Children enumerates the visible children in one pass. Looking up each child
+// by index can rescan earlier children and make a wide module quadratic.
 func namedChildren(n *gotreesitter.Node) []*gotreesitter.Node {
 	if n == nil {
 		return nil
 	}
-	count := n.ChildCount()
-	out := make([]*gotreesitter.Node, 0, count)
-	for i := 0; i < count; i++ {
-		if c := n.Child(i); c != nil && c.IsNamed() {
+	children := n.Children()
+	out := make([]*gotreesitter.Node, 0, len(children))
+	for _, c := range children {
+		if c != nil && c.IsNamed() {
 			out = append(out, c)
 		}
 	}
@@ -84,8 +82,8 @@ func walk(n *gotreesitter.Node, fn func(*gotreesitter.Node) bool) {
 	if n == nil || !fn(n) {
 		return
 	}
-	for i := 0; i < n.ChildCount(); i++ {
-		walk(n.Child(i), fn)
+	for _, child := range n.Children() {
+		walk(child, fn)
 	}
 }
 

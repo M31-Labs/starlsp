@@ -125,33 +125,20 @@ func (c *inlineClient) diagnosticVersions(uri string) []int {
 	}
 }
 
-// setParser swaps the shared parser, as a stand-in for a parser that has gone
-// wrong.
-func setParser(s *documentStore, p *gotreesitter.Parser) *gotreesitter.Parser {
+// setParseSource swaps the parse call to inject a failure.
+func setParseSource(s *documentStore, parse func([]byte) (*gotreesitter.Tree, error)) func([]byte) (*gotreesitter.Tree, error) {
 	s.parserMu.Lock()
 	defer s.parserMu.Unlock()
-	old := s.parser
-	s.parser = p
+	old := s.parseSource
+	s.parseSource = parse
 	return old
 }
 
-// requirePanics checks that the fault the test injects does panic. If the
-// library ever stops panicking on it, the test would pass without testing
-// anything, so it fails instead.
-func requirePanics(t *testing.T, name string, fn func()) {
-	t.Helper()
-	defer func() {
-		if recover() == nil {
-			t.Fatalf("%s no longer panics, so this test no longer injects a fault; pick another way to break the parser", name)
-		}
-	}()
-	fn()
+func panicOnParse([]byte) (*gotreesitter.Tree, error) {
+	panic("injected parser panic")
 }
 
 func TestAParserPanicDoesNotLoseTheEdit(t *testing.T) {
-	// A nil parser panics inside Parse, as a bug in the library would.
-	requirePanics(t, "a nil *gotreesitter.Parser", func() { _, _ = (*gotreesitter.Parser)(nil).Parse([]byte("x = 1\n")) })
-
 	c := newInlineClient(t)
 	uri := "file:///tmp/starlsp-test/panic.star"
 	client := "def a():\n    return 1\n"
@@ -160,7 +147,7 @@ func TestAParserPanicDoesNotLoseTheEdit(t *testing.T) {
 		t.Fatal("the first parse failed before any fault was injected")
 	}
 
-	setParser(c.srv.docs, nil)
+	setParseSource(c.srv.docs, panicOnParse)
 	c.change(uri, 2, insertAt(Position{}, "x = 1\n"))
 	client = "x = 1\n" + client
 
@@ -218,7 +205,7 @@ func TestAParserPanicDoesNotLoseTheEdit(t *testing.T) {
 func TestAParserPanicWhileOpeningStillOpensTheBuffer(t *testing.T) {
 	c := newInlineClient(t)
 	uri := "file:///tmp/starlsp-test/panic-open.star"
-	setParser(c.srv.docs, nil)
+	setParseSource(c.srv.docs, panicOnParse)
 	c.open(uri, 1, "def a():\n    return undefined_name\n")
 
 	d := c.doc(uri)
@@ -242,11 +229,14 @@ func TestDiagnoseSurvivesAParserPanic(t *testing.T) {
 	// Diagnose is what `starlsp --check` and an embedding program call. A panic
 	// in the parser must not take that caller down.
 	c := newInlineClient(t)
-	setParser(c.srv.docs, nil)
+	setParseSource(c.srv.docs, panicOnParse)
 
 	diags := c.srv.Diagnose("/tmp/starlsp-test/diagnose-panic.star", "x = (\n")
 	if len(diags) == 0 {
 		t.Error("a file with a syntax error got no diagnostics")
+	}
+	if !strings.Contains(c.log.String(), "injected parser panic") {
+		t.Errorf("Diagnose did not encounter the injected panic:\n%s", c.log.String())
 	}
 }
 
@@ -259,9 +249,9 @@ func TestAParserErrorKeepsEachVersionWhole(t *testing.T) {
 	uri := "file:///tmp/starlsp-test/error.star"
 	c.open(uri, 1, "def alpha():\n    return 1\n")
 
-	good := setParser(c.srv.docs, gotreesitter.NewParser(nil)) // Parse returns ErrNoLanguage
+	good := setParseSource(c.srv.docs, gotreesitter.NewParser(nil).Parse) // Parse returns ErrNoLanguage
 	c.change(uri, 2, insertAt(Position{}, "# 12345\n"))
-	setParser(c.srv.docs, good)
+	setParseSource(c.srv.docs, good)
 
 	d := c.doc(uri)
 	if string(d.text) != "# 12345\ndef alpha():\n    return 1\n" || d.version != 2 {
@@ -297,7 +287,7 @@ func TestARunOfFailedParsesDoesNotBuildAChain(t *testing.T) {
 	c.open(uri, 1, "def alpha():\n    return 1\n")
 	first := c.doc(uri)
 
-	setParser(c.srv.docs, gotreesitter.NewParser(nil)) // every parse now returns an error
+	setParseSource(c.srv.docs, gotreesitter.NewParser(nil).Parse) // every parse now returns an error
 	var refs []weak.Pointer[Document]
 	const edits = 20
 	for v := 2; v <= edits+1; v++ {
