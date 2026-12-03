@@ -2,11 +2,9 @@ package starlsp
 
 // What an open file costs, and what a scan of files on disk costs.
 //
-// gotreesitter allocates a node arena for every tree, and the arena is large
-// for a small file: a tree of a 2.5 KB script holds about 3 MB with the version
-// this module pins. The numbers below are limits that a change must not
-// cross by accident, so a library upgrade that raises them is a decision
-// somebody makes on purpose.
+// These tests budget the memory held by open documents and the allocations
+// made during a workspace scan. A parser upgrade must stay within those
+// budgets or explain the increase in the changelog.
 
 import (
 	"context"
@@ -105,10 +103,9 @@ func replies(t *testing.T, out []byte) map[string][]SymbolInformation {
 	}
 }
 
-// TestAScanOfFilesOnDiskReusesTreeMemory: workspace/symbol parses up to 2,000
-// files that are not open. Each file's tree is dead as soon as its symbols are
-// listed, so its memory goes back to gotreesitter for the next file. Without
-// that, every file costs a fresh 3 MB arena and a scan allocates gigabytes.
+// TestAScanOfFilesOnDiskReusesTreeMemory checks the per-file allocation budget
+// for workspace/symbol, which can parse up to 2,000 unopened files. Each file's
+// scratch tree is released as soon as its symbols have been listed.
 func TestAScanOfFilesOnDiskReusesTreeMemory(t *testing.T) {
 	const files = 60
 	var out lockedBuffer
@@ -130,7 +127,7 @@ func TestAScanOfFilesOnDiskReusesTreeMemory(t *testing.T) {
 	perFile := float64(after.TotalAlloc-before.TotalAlloc) / files
 	t.Logf("%d files: %.2f MB allocated per file", files, perFile/(1<<20))
 	if perFile > 1<<20 {
-		t.Errorf("the scan allocated %.2f MB per file; a file's tree memory is not being reused", perFile/(1<<20))
+		t.Errorf("the scan allocated %.2f MB per file, over the 1 MB limit", perFile/(1<<20))
 	}
 
 	// The answers are right. f4, f40 .. f49 match; every file defines all of them.

@@ -37,11 +37,10 @@ import (
 //   - The tree belongs to this Document and to any later Document that keeps it
 //     as lastGood. gotreesitter documents a Tree as safe for concurrent reads
 //     once it is built. starlsp never calls Release, Edit, or ParseIncremental
-//     on a tree it has published, so the next parse allocates its own node
-//     arena and cannot write into this one. The garbage collector frees a tree
-//     when no Document and no running request refers to it. The one Release
-//     call is on the scratch Document of a scan of files on disk, which is never
-//     published; see release.
+//     on a tree it has published, so the next parse cannot write into this
+//     tree's storage. The garbage collector frees a tree when no Document and
+//     no running request refers to it. The one Release call is on the scratch
+//     Document of a scan of files on disk, which is never published.
 //
 // The tree is the gotreesitter parse. It is available even when the buffer does
 // not parse as valid Starlark, because tree-sitter recovers from syntax errors.
@@ -112,11 +111,11 @@ type documentStore struct {
 	mu   sync.RWMutex
 	docs map[string]*Document
 
-	// parser is not safe for concurrent use. parserMu guards it, and every parse
-	// goes through runParser.
-	parserMu sync.Mutex
-	parser   *gotreesitter.Parser
-	lang     *gotreesitter.Language
+	// parseSource calls a shared parser. parserMu serializes calls and guards
+	// replacement if the parser panics.
+	parserMu    sync.Mutex
+	parseSource func([]byte) (*gotreesitter.Tree, error)
+	lang        *gotreesitter.Language
 
 	// seq numbers the Documents this store builds.
 	seq atomic.Uint64
@@ -127,10 +126,10 @@ type documentStore struct {
 
 func newDocumentStore(lang *gotreesitter.Language, logf func(format string, args ...any)) *documentStore {
 	return &documentStore{
-		docs:   make(map[string]*Document),
-		parser: gotreesitter.NewParser(lang),
-		lang:   lang,
-		logf:   logf,
+		docs:        make(map[string]*Document),
+		parseSource: gotreesitter.NewParser(lang).Parse,
+		lang:        lang,
+		logf:        logf,
 	}
 }
 
@@ -254,16 +253,12 @@ func (s *documentStore) build(prev *Document, uri string, version int, text []by
 	return d
 }
 
-// release hands the Document's tree back to gotreesitter, which reuses its memory
-// for the next parse. Without it every parse allocates a fresh arena of about
-// 3 MB, and a scan of 2,000 files allocates 6 GB.
+// release frees the Document's tree before the caller moves on.
 //
 // It is only for a Document that no other goroutine can see and that the caller
 // has finished with, such as the one a scan of files on disk builds for each
-// file. Once the arena is back in the pool the next parse may overwrite it, so
-// releasing a tree that a request is still reading would be a use after free.
-// A Document that was ever published never calls it. The fields are cleared, so
-// a mistake shows up as a missing tree and not as someone else's nodes.
+// file. Releasing a tree while a request can still read it invalidates the
+// request's nodes. A Document that was ever published never calls release.
 func (d *Document) release() {
 	if d.tree != nil {
 		d.tree.Release()
@@ -322,12 +317,12 @@ func (s *documentStore) runParser(text []byte) (tree *gotreesitter.Tree, err err
 	defer s.parserMu.Unlock()
 	defer func() {
 		if r := recover(); r != nil {
-			s.parser = gotreesitter.NewParser(s.lang)
+			s.parseSource = gotreesitter.NewParser(s.lang).Parse
 			tree, err = nil, fmt.Errorf("the tree-sitter parser panicked: %v\n%s", r, debug.Stack())
 		}
 	}()
 
-	tree, err = s.parser.Parse(text)
+	tree, err = s.parseSource(text)
 	if err == nil && tree == nil {
 		err = errors.New("the tree-sitter parser returned no tree and no error")
 	}
@@ -337,9 +332,9 @@ func (s *documentStore) runParser(text []byte) (tree *gotreesitter.Tree, err err
 // finishTree does what must happen on the goroutine that built a tree, before
 // any other goroutine can see it.
 //
-// RootNode completes gotreesitter's lazy post-processing of a new tree, and
-// settle then visits every node. Either can panic in a library bug, so a panic
-// here is an error too.
+// gotreesitter materializes child nodes under a lock, so readers can access
+// them as needed once the tree is published. A panic while checking whether
+// the tree has usable structure is a parse error too.
 func finishTree(tree *gotreesitter.Tree) (p parsedTree, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -348,32 +343,7 @@ func finishTree(tree *gotreesitter.Tree) (p parsedTree, err error) {
 	}()
 
 	root := tree.RootNode()
-	settle(root)
 	return parsedTree{tree: tree, root: root, usable: hasUsableStructure(root)}, nil
-}
-
-// settle visits every node once, before the Document that owns the tree is
-// shared.
-//
-// This is a precaution, not a fix for a race we saw. gotreesitter documents a
-// Tree as safe for concurrent reads, and the race tests pass without this step.
-// But some accessors write the first time they are used: Parent wires parent
-// links behind a lock, and Child can materialize child nodes. One pass here makes
-// those first writes happen on the goroutine that built the tree, before any
-// other goroutine can see it. It costs 1 to 2 percent of a parse: 0.2 ms for a
-// 25 KB script, 5 ms for a module of 20,000 statements.
-//
-// It does not make every tree safe. A tree built with final-child references
-// writes on every Child call, not just the first. The library builds those only
-// for its benchmark entry point ParseNoResultCompatibilityBenchmarkOnly, which
-// this server never calls. A library version that built them from Parse would
-// need a different answer, such as copying the tree.
-func settle(root *gotreesitter.Node) {
-	if root == nil {
-		return
-	}
-	_ = root.Parent()
-	walk(root, func(*gotreesitter.Node) bool { return true })
 }
 
 // hasUsableStructure reports whether a tree has at least one named top-level

@@ -36,22 +36,14 @@ To see what a configured server offers, without an editor:
 starlsp --dialect bazel --probe
 ```
 
-### A smaller binary
+### Build from source
 
-The parser library embeds more than 200 grammars. This server needs one. A build
-tag keeps only that one:
+The server imports gotreesitter's standalone Starlark grammar. A default build
+links that grammar without the aggregate grammar registry.
 
 ```bash
-go build -tags 'grammar_subset,grammar_subset_starlark' ./cmd/starlsp
+go build ./cmd/starlsp
 ```
-
-| Build | Size (linux/amd64, Go 1.26.0, v0.4.0) |
-|---|--:|
-| default | 33.5 MB |
-| `grammar_subset` tags | 14.0 MB |
-| `grammar_subset` tags, `-ldflags '-s -w'` (what the release archives use) | 9.6 MB |
-
-The behaviour is the same. CI runs the tests under both.
 
 ## Set up your editor
 
@@ -359,8 +351,8 @@ is the scratch `Document` that `workspace/symbol` builds for each file that is n
 open: no one else can see it, and its tree goes back to the library before the
 next file. See the comment on `Document` in `document.go`.
 
-With gotreesitter v0.50.1, an open script of a few kilobytes holds about 3 MB, and
-one of 52 KB about 10 MB. Expect several megabytes per open file.
+The [memory tests](memory_test.go) check the memory held by open files and the
+allocations made while scanning a workspace.
 
 When the buffer cannot be parsed, for example just after you type the dot in
 `x = foo.`, the outline and folding use the last version that had structure. Colours

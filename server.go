@@ -12,7 +12,7 @@ import (
 	"sync"
 
 	gotreesitter "github.com/odvcencio/gotreesitter"
-	"github.com/odvcencio/gotreesitter/grammars"
+	"github.com/odvcencio/gotreesitter/grammars/starlark"
 )
 
 // Version is reported to the client at initialize.
@@ -89,11 +89,7 @@ func New(opts Options) (*Server, error) {
 		opts.Host = NewVanilla()
 	}
 
-	entry := grammars.DetectLanguageByName("starlark")
-	if entry == nil || entry.Language == nil {
-		return nil, errors.New("starlsp: the starlark grammar is not compiled into this binary")
-	}
-	lang := entry.Language()
+	lang := starlark.Language()
 	if lang == nil {
 		return nil, errors.New("starlsp: the starlark grammar failed to load")
 	}

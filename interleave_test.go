@@ -662,10 +662,9 @@ func TestADocumentIsNeverEditedInPlace(t *testing.T) {
 }
 
 // TestManyRequestsReadOneDocumentWhileTheNextIsBuilt holds a Document and has
-// readers walk it while other buffers are parsed on the same parser, which is
-// the case gotreesitter's arena pooling would turn into a use-after-free if a
-// tree were ever released. Under -race it is the direct test that a published
-// tree is never written again.
+// readers walk it while other buffers are parsed on the same parser. The
+// readers may encounter a child node for the first time concurrently. Under
+// -race this checks both first access and the lifetime of the published tree.
 func TestManyRequestsReadOneDocumentWhileTheNextIsBuilt(t *testing.T) {
 	srv, err := New(Options{Host: NewVanilla()})
 	if err != nil {
@@ -676,9 +675,13 @@ func TestManyRequestsReadOneDocumentWhileTheNextIsBuilt(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		src.WriteString(defText(i))
 	}
+	// Read the expected values from a separate parse so the readers are the
+	// first to walk the shared tree.
+	reference := srv.docs.snapshot(uri, 1, []byte(src.String()))
+	want := reference.root.SExpr(srv.lang)
+	wantSyms := fmt.Sprint(srv.documentSymbols(reference))
+	reference.release()
 	held := srv.docs.open(uri, 1, src.String())
-	want := held.tree.RootNode().SExpr(srv.lang)
-	wantSyms := fmt.Sprint(srv.documentSymbols(held))
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
@@ -729,7 +732,7 @@ func symbolNames(syms []DocumentSymbol) []string {
 }
 
 // TestOutlineNamesComeFromTheTextTheTreeWasParsedFrom covers the fallback to the
-// last parse that had structure. An unclosed bracket at the top of the buffer
+// last parse that had structure. An unclosed parenthesis at the top of the buffer
 // leaves nothing to build an outline from, and shifts every byte after it. The
 // outline then comes from the earlier tree, and its names must be read from the
 // earlier text. Reading them from the new text with the old tree's offsets
@@ -740,10 +743,10 @@ func TestOutlineNamesComeFromTheTextTheTreeWasParsedFrom(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	uri := "file:///tmp/starlsp-test/fallback.star"
-	srv.docs.open(uri, 1, "def alpha():\n    pass\n\ndef beta():\n    pass\n")
-	d := srv.docs.change(uri, 2, []contentChange{{Range: &Range{}, Text: "[\n"}})
-	if d.usable {
-		t.Fatalf("expected unclosed bracket edit to fall back to earlier tree, but parse was marked usable")
+	good := srv.docs.open(uri, 1, "def alpha():\n    pass\n\ndef beta():\n    pass\n")
+	d := srv.docs.change(uri, 2, []contentChange{{Range: &Range{}, Text: "(\n"}})
+	if d.usable || d.lastGood != good {
+		t.Fatal("the broken parse did not fall back to the previous document")
 	}
 
 	if got, want := strings.Join(symbolNames(srv.documentSymbols(d)), ","), "alpha,beta"; got != want {
